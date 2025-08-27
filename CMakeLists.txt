@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 2.6)
 project(CoreSLAM)
 
-subdirs(test)
+#subdirs(test)
 
 # Packaging info
 SET(CPACK_PACKAGE_NAME "CoreSLAM")
@@ -25,7 +25,7 @@ ENDIF(APPLE)
 INCLUDE(CPack)
 
 IF(CMAKE_HOST_UNIX)
-	SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -march=core2 -mtune=generic -O2 -pipe -fomit-frame-pointer -O3")
+#	SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -march=core2 -mtune=generic -O2 -pipe -fomit-frame-pointer -O3")
 ENDIF(CMAKE_HOST_UNIX)
 
 IF(MSVC)

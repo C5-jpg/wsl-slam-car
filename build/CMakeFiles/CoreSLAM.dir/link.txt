@@ -1,0 +1,2 @@
+/root/luckfox-pico/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-ar qc libCoreSLAM.a CMakeFiles/CoreSLAM.dir/CoreSLAM.c.o CMakeFiles/CoreSLAM.dir/CoreSLAM_loop_closing.c.o CMakeFiles/CoreSLAM.dir/CoreSLAM_state.c.o CMakeFiles/CoreSLAM.dir/CoreSLAM_random.c.o CMakeFiles/CoreSLAM.dir/CoreSLAM_ext.c.o
+/root/luckfox-pico/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-ranlib libCoreSLAM.a

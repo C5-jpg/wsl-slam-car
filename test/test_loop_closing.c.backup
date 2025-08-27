@@ -1,0 +1,314 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#ifdef USE_SDL
+#ifdef WIN32
+#include "SDL.h"
+#include "SDL_thread.h"
+#include "SDL_rotozoom.h"
+#else
+#include "SDL/SDL.h"
+#include "SDL/SDL_thread.h"
+#include "SDL/SDL_rotozoom.h"
+#endif
+#endif
+#include "CoreSLAM.h"
+#include <unistd.h>  // 添加这一行
+
+#define TEST_FILENAME "test_lab2"
+
+#define TEST_MAX_SCANS 5000
+#define TEST_SCAN_SIZE 682
+
+void ts_map_empty(ts_map_t *map)
+{
+    int x, y;
+    ts_map_pixel_t *ptr;
+    for (ptr = map->map, y = 0; y < TS_MAP_SIZE; y++) {
+	for (x = 0; x < TS_MAP_SIZE; x++, ptr++) {
+	    *ptr = 65535;
+	}
+    }
+}
+
+ts_sensor_data_t sensor_data[TEST_MAX_SCANS];
+
+int ts_read_scans(char *filename, ts_sensor_data_t *sensor_data)
+{
+    FILE *input;
+    char *str, line[4000];
+    int i, nbscans = 0;
+    ts_sensor_data_t *sd;
+
+    input = fopen(filename, "rt");
+    do {    
+        sd = &sensor_data[nbscans];
+        // Read the scan
+        str = fgets(line, 4000, input);
+        if (str == NULL) break;
+        str = strtok(str, " ");
+        sscanf(str, "%u", &sd->timestamp);
+        str = strtok(NULL, " ");
+        str = strtok(NULL, " ");
+        sscanf(str, "%d", &sd->q1);
+        str = strtok(NULL, " ");
+        sscanf(str, "%d", &sd->q2);
+        for (i = 0; i < 21; i++)
+            str = strtok(NULL, " ");
+        for (i = 0; i < TEST_SCAN_SIZE; i++) {
+            if (str) {
+                sscanf(str, "%d", &sd->d[i]);
+                str = strtok(NULL, " ");
+            } else sd->d[i] = 0;
+        }
+        nbscans++;
+    } while (1);
+    fclose(input);
+    return nbscans;
+}
+
+void ts_draw_map(ts_map_t *map, ts_map_t *map_scans, ts_sensor_data_t *sensor_data, ts_state_t *state, int maxscans, int direction)
+{
+    int i;
+    ts_position_t pos;
+
+    ts_scan_t scan2map;
+    ts_map_init(map);
+    if (map_scans) ts_map_empty(map_scans);
+    for (i = 0; i != maxscans; i++) {
+        ts_build_scan(&sensor_data[i], &scan2map, state, 3);
+        pos = sensor_data[i].position[direction];
+        pos.x += state->laser_params.offset * cos(pos.theta * M_PI / 180);
+        pos.y += state->laser_params.offset * sin(pos.theta * M_PI / 180);
+        ts_map_update(&scan2map, map, &pos, 50, state->hole_width);
+        if (map_scans)
+            ts_draw_scan(&scan2map, map_scans, &pos);
+    }
+}
+
+ts_map_t trajectory, map, loop_map, map_scans;
+    
+#ifdef USE_SDL
+unsigned char pixmap[TS_MAP_SIZE * TS_MAP_SIZE * 3];
+SDL_Surface *screen, *pixmap_surface, *arrow_up;
+SDL_cond *draw_it;
+SDL_mutex *drawing_mutex;
+
+const int DISPLAY_SIZE = 768;
+
+int drawing_thread(void *s)
+{
+    ts_map_pixel_t *ptr;
+    int w, x, y;
+    double xr, xrp, yr, yrp, theta;
+    SDL_Rect rect;
+    SDL_Surface *image, *rotate;
+    ts_state_t *state = (ts_state_t *)s;
+    ts_position_t position;
+
+    do {
+        SDL_LockMutex(drawing_mutex);
+        SDL_CondWait(draw_it, drawing_mutex);
+
+#define ZOOM 1 
+        xr = state->position.x - 0.5 * TS_MAP_SIZE / TS_MAP_SCALE;
+        yr = state->position.y - 0.5 * TS_MAP_SIZE / TS_MAP_SCALE;
+        theta = (-state->position.theta + 90) * M_PI / 180;
+        xrp = xr * cos(theta) - yr * sin(theta);
+        yrp = xr * sin(theta) + yr * cos(theta);
+        xrp *= 0.5 * TS_MAP_SCALE * ZOOM; yrp *= 0.5 * TS_MAP_SCALE * ZOOM; // Scale to rotate surface size
+
+        // Create a map twice smaller than the original (TS_MAPS_SIZE / 2)
+        if (state->draw_hole_map) {
+            for (ptr = state->map->map, y = 0; y < TS_MAP_SIZE / 2; y++) {
+                ptr = &state->map->map[(TS_MAP_SIZE -1 - y * 2) * TS_MAP_SIZE];
+                for (x = 0; x < TS_MAP_SIZE / 2; x++, ptr += 2) {
+                    pixmap[(y * TS_MAP_SIZE / 2 + x) * 3] = (*ptr) >> 8;
+                    pixmap[(y * TS_MAP_SIZE / 2 + x) * 3 + 1] = (*ptr) >> 8;
+                    pixmap[(y * TS_MAP_SIZE / 2 + x) * 3 + 2] = (*ptr) >> 8;
+                }
+            }
+        }
+        position = state->position;
+        position.x += state->laser_params.offset * cos(position.theta * M_PI / 180);
+        position.y += state->laser_params.offset * sin(position.theta * M_PI / 180);
+        ts_draw_scan_RGB(&state->scan, state->map, &position, pixmap, 2, 1);
+
+        // SDL code :
+        image = SDL_DisplayFormat(pixmap_surface);
+        rotate = rotozoomSurface(image, -state->position.theta + 90, ZOOM, 0); 
+        w = -(rotate->w / 2 - DISPLAY_SIZE / 2);
+        rect.x = (int)floor(w - xrp + 0.5);
+        rect.y = (int)floor(w + yrp + 0.5);
+        SDL_BlitSurface(rotate, NULL, screen, &rect);
+        rect.x = DISPLAY_SIZE / 2 - arrow_up->w / 2;
+        rect.y = DISPLAY_SIZE / 2 - arrow_up->h / 2;
+        SDL_BlitSurface(arrow_up, NULL, screen, &rect);
+        SDL_FreeSurface(rotate);
+
+        SDL_Flip(screen);
+        SDL_FreeSurface(image);
+
+        SDL_UnlockMutex(drawing_mutex);
+    } while (!state->done);
+    return 0;
+}
+#endif
+
+/**
+ * @brief 从标准输入读取并解析一帧完整的雷达数据
+ * @param scan - 用于存储解析结果的ts_scan_t结构体指针
+ * @return 0 表示成功解析一帧, -1 表示失败或流结束
+ */
+int parse_live_scan_from_stdin(ts_scan_t *scan)
+{
+    static unsigned char buffer[4096]; // 静态缓冲区，用于存储不完整的数据包
+    static int buffer_len = 0;
+    int start_idx = -1;
+
+    // 从标准输入读取新的数据，追加到缓冲区末尾
+    int bytes_read = read(STDIN_FILENO, buffer + buffer_len, sizeof(buffer) - buffer_len);
+    if (bytes_read <= 0) {
+        return -1; // 读取失败或流结束
+    }
+    buffer_len += bytes_read;
+
+    // 1. 在缓冲区中寻找包头 0x55AA
+    for (int i = 0; i < buffer_len - 1; ++i) {
+        if (buffer[i] == 0x55 && buffer[i+1] == 0xAA) {
+            start_idx = i;
+            break;
+        }
+    }
+
+    if (start_idx == -1) {
+        if (buffer_len > 1) { // 没有找到包头，为了安全起见，只保留最后一个字节
+            buffer[0] = buffer[buffer_len - 1];
+            buffer_len = 1;
+        }
+        return -1;
+    }
+
+    // 2. 检查数据长度是否足够解析出包头信息
+    if (buffer_len < start_idx + 10) return -1;
+
+    // 3. 解析包头信息
+    int sample_count = buffer[start_idx + 3];
+    if (sample_count <= 1) { // 无效的采样点数量，移除损坏数据并重试
+        memmove(buffer, buffer + start_idx + 1, buffer_len - (start_idx + 1));
+        buffer_len -= (start_idx + 1);
+        return -1;
+    }
+
+    // 4. 计算完整数据包的长度
+    int packet_len = 10 + sample_count * 2;
+    if (buffer_len < start_idx + packet_len) return -1; // 数据不完整，等待下一次读取
+
+    // 5. 数据完整，开始解析
+    unsigned short start_angle_raw = *(unsigned short*)&buffer[start_idx + 4];
+    unsigned short end_angle_raw = *(unsigned short*)&buffer[start_idx + 6];
+
+    float start_angle = (start_angle_raw >> 1) / 64.0;
+    float end_angle = (end_angle_raw >> 1) / 64.0;
+
+    float angle_diff = end_angle - start_angle;
+    if (angle_diff < 0) angle_diff += 360.0;
+
+    scan->nb_points = 0; // 先清零点数
+    for (int i = 0; i < sample_count; ++i) {
+        unsigned short distance_raw = *(unsigned short*)&buffer[start_idx + 10 + i * 2];
+        float distance = distance_raw / 4.0;
+
+        // 只保留有效的测量点 (距离大于1厘米)
+        if (distance > 10) {
+            float angle = start_angle + (angle_diff / (sample_count - 1)) * i;
+            if (angle >= 360.0) angle -= 360.0;
+            
+            scan->d[scan->nb_points] = (int)distance;
+            scan->angle[scan->nb_points] = (int)(angle * 64); // tinySLAM使用64倍的角度
+            scan->nb_points++;
+        }
+    }
+
+    // 6. 从缓冲区中移除已处理的数据包
+    memmove(buffer, buffer + start_idx + packet_len, buffer_len - (start_idx + packet_len));
+    buffer_len -= (start_idx + packet_len);
+
+    return 0; // 成功解析一帧
+}
+
+
+
+int main(int argc, char *argv[])
+{
+    ts_state_t state;
+    ts_map_t map;
+    ts_scan_t scan;
+    ts_param_t params;
+    ts_laser_parameters_t laser_params;
+
+    // 1. 初始化SLAM系统和参数
+    fprintf(stderr, "Initializing CoreSLAM...\n");
+    ts_map_init(&map);
+    
+    // 设置默认参数
+    params.max_iterations = 10;
+    params.max_range = 6000;
+    params.hole_width = 200;
+    params.resolution = 20;
+    
+    laser_params.offset = 0;
+    laser_params.scan_size = TEST_SCAN_SIZE; // 使用代码中已有的宏定义
+    laser_params.angle_min = 0;
+    laser_params.angle_max = 360 * 64; // tinySLAM使用64倍的角度
+
+    // 初始位置设置在地图中心
+    ts_position_t start_pos = {TS_MAP_SIZE / 2 * params.resolution, TS_MAP_SIZE / 2 * params.resolution, 0};
+    
+    ts_state_init(&state, &map, &params, &laser_params, &start_pos, 100, 20, 600, 0);
+
+    fprintf(stderr, "CoreSLAM initialized. Starting main loop...\n");
+
+    // 2. 进入主循环，实时处理数据
+    while (1)
+    {
+        // 从标准输入读取并解析一帧雷达数据
+        if (parse_live_scan_from_stdin(&scan) == 0) {
+            
+            // 如果成功解析出一帧有效数据
+            if (scan.nb_points > 0) {
+                ts_iterative_map_building(&scan, &state);
+
+                // 打印当前位姿信息进行调试 (打印到标准错误流，以免干扰数据管道)
+                fprintf(stderr, "Pose: x=%.2f mm, y=%.2f mm, theta=%.2f deg\n", 
+                       state.position.x, state.position.y, state.position.theta);
+
+                // (可选功能) 每处理100帧数据，就保存一次地图图片
+                static int frame_count = 0;
+                if (++frame_count % 100 == 0) {
+                    fprintf(stderr, "Saving map to live_map.pgm...\n");
+                    ts_save_map_pgm(&map, NULL, "live_map.pgm", TS_MAP_SIZE, TS_MAP_SIZE);
+                }
+            }
+        }
+    }
+
+    ts_map_destroy(&map);
+    return 0;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

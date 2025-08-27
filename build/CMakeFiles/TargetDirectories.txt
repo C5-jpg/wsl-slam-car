@@ -1,0 +1,5 @@
+/root/openslam_tinyslam/build/CMakeFiles/CoreSLAM.dir
+/root/openslam_tinyslam/build/CMakeFiles/package.dir
+/root/openslam_tinyslam/build/CMakeFiles/package_source.dir
+/root/openslam_tinyslam/build/CMakeFiles/edit_cache.dir
+/root/openslam_tinyslam/build/CMakeFiles/rebuild_cache.dir
